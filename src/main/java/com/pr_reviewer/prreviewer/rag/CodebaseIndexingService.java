@@ -4,11 +4,15 @@ import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.ai.document.Document;
 import org.springframework.ai.vectorstore.VectorStore;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
-import org.springframework.transaction.annotation.Transactional;
 
-import java.util.*;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
 
 @Slf4j
 @Service
@@ -16,23 +20,49 @@ import java.util.*;
 public class CodebaseIndexingService {
     private final VectorStore vectorStore;
     private final JdbcTemplate jdbcTemplate;
+    private final ChunkIdFilter chunkIdFilter;
+
+    @Value("${chunk.filter.enabled:true}")
+    private boolean filterEnabled;
 
     public void indexChunks(String repoFullName, String filename, List<Document> chunks) {
+        // identical chunks in one file share an id, keep one
+        Map<String, Document> wanted = new LinkedHashMap<>();
+        for (Document d : chunks) wanted.putIfAbsent(d.getId(), d);
+
+        // one indexed query: everything currently stored for this file
         Set<String> existing = new HashSet<>(jdbcTemplate.queryForList(
                 "SELECT id::text FROM vector_store WHERE metadata->>'repo' = ? AND metadata->>'filename' = ?",
                 String.class, repoFullName, filename));
 
-        // identical chunks in one file share an id, keep only one
-        Map<String, Document> wanted = new LinkedHashMap<>();
-        for (Document d : chunks) wanted.putIfAbsent(d.getId(), d);
+        List<Document> toAdd = wanted.values().stream()
+                .filter(d -> !existing.contains(d.getId())).toList();
+        List<String> stale = existing.stream()
+                .filter(id -> !wanted.containsKey(id)).toList();
 
-        List<String> toDelete = existing.stream().filter(id -> !wanted.containsKey(id)).toList();
-        List<Document> toAdd = wanted.values().stream().filter(d -> !existing.contains(d.getId())).toList();
+        // shadow check: how right was the filter, before we change anything?
+        int missed = 0;
+        int falsePositive = 0;
+        if (filterEnabled) {
+            for (String id : wanted.keySet()) {
+                boolean said = chunkIdFilter.mightContain(id);
+                boolean truth = existing.contains(id);
+                if (truth && !said) missed++;
+                if (!truth && said) falsePositive++;
+            }
+        }
 
-        if (!toDelete.isEmpty()) vectorStore.delete(toDelete);
-        if (!toAdd.isEmpty()) vectorStore.add(toAdd);
+        // add first, delete second: a crash in between leaves extra chunks, never a missing file
+        if (!toAdd.isEmpty()) {
+            vectorStore.add(toAdd);                                   // embeds, then writes to the DB
+            for (Document d : toAdd) chunkIdFilter.add(d.getId());    // filter only AFTER the DB write
+        }
+        if (!stale.isEmpty()) {
+            vectorStore.delete(stale);
+            for (String id : stale) chunkIdFilter.remove(id);         // these ids were really indexed
+        }
 
-        log.info("Indexed {}: {} unchanged, {} added, {} removed",
-                filename, wanted.size() - toAdd.size(), toAdd.size(), toDelete.size());
+        log.info("Indexed {}: {} chunks, {} added, {} unchanged, {} stale removed | filter: {} missed, {} false positives",
+                filename, wanted.size(), toAdd.size(), wanted.size() - toAdd.size(), stale.size(), missed, falsePositive);
     }
 }
