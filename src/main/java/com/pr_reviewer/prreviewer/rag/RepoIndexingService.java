@@ -26,7 +26,7 @@ public class RepoIndexingService {
 
             codebaseIndexingService.indexChunks(repoFullName, file.getFilename(), chunks);
         } catch (Exception e) {
-
+            log.warn("Indexing failed for {} in {}: {}", file.getFilename(), repoFullName, e.toString());
         }
     }
 

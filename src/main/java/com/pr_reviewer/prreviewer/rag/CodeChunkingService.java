@@ -4,9 +4,11 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.ai.document.Document;
 import org.springframework.stereotype.Service;
 
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.UUID;
 
 @Slf4j
 @Service
@@ -40,6 +42,9 @@ public class CodeChunkingService {
 
     private Document toDocument(String repoFullName, String filename, List<String> lines) {
         String text = String.join("\n", lines);
-        return new Document(text, Map.of("filename", filename, "repo", repoFullName));
+        String id = UUID.nameUUIDFromBytes(
+                (repoFullName + "\n" + filename + "\n" + text).getBytes(StandardCharsets.UTF_8)
+        ).toString();
+        return new Document(id, text, Map.of("filename", filename, "repo", repoFullName));
     }
 }
