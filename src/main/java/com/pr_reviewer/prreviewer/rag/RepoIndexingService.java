@@ -5,6 +5,7 @@ import com.pr_reviewer.prreviewer.github.GitHubClientService;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.ai.document.Document;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.scheduling.annotation.Async;
 import org.springframework.stereotype.Service;
 
@@ -27,6 +28,16 @@ public class RepoIndexingService {
             codebaseIndexingService.indexChunks(repoFullName, file.getFilename(), chunks);
         } catch (Exception e) {
             log.warn("Indexing failed for {} in {}: {}", file.getFilename(), repoFullName, e.toString());
+        }
+    }
+
+
+    @Async("reviewTaskExecutor")
+    public void deleteFileAsync(String repoFullName, String filename) {
+        try {
+            codebaseIndexingService.deleteFile(repoFullName, filename);
+        } catch (Exception e) {
+            log.warn("Deleting chunks failed for {} in {}: {}", filename, repoFullName, e.toString());
         }
     }
 

@@ -6,6 +6,7 @@ import org.springframework.ai.document.Document;
 import org.springframework.ai.vectorstore.VectorStore;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.scheduling.annotation.Async;
 import org.springframework.stereotype.Service;
 
 import java.util.HashSet;
@@ -13,6 +14,8 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ConcurrentMap;
 
 @Slf4j
 @Service
@@ -24,6 +27,12 @@ public class CodebaseIndexingService {
 
     @Value("${chunk.filter.enabled:true}")
     private boolean filterEnabled;
+
+    @Value("${rag.max-chunks-per-repo:20000}")
+    private int maxChunksPerRepo;
+
+    private final ConcurrentMap<String, Object> repoLocks = new ConcurrentHashMap<>();
+
 
 //    This is testing comment from vidhanshu
     public void indexChunks(String repoFullName, String filename, List<Document> chunks) {
@@ -63,7 +72,41 @@ public class CodebaseIndexingService {
             for (String id : stale) chunkIdFilter.remove(id);         // these ids were really indexed
         }
 
+        enforceCap(repoFullName);
+
         log.info("Indexed {}: {} chunks, {} added, {} unchanged, {} stale removed | filter: {} missed, {} false positives",
                 filename, wanted.size(), toAdd.size(), wanted.size() - toAdd.size(), stale.size(), missed, falsePositive);
     }
+
+    public void deleteFile(String repoFullName, String filename) {
+        List<String> ids = jdbcTemplate.queryForList(
+                "SELECT id::text FROM vector_store WHERE metadata->>'repo' = ? AND metadata->>'filename' = ?",
+                String.class, repoFullName, filename);
+        if (ids.isEmpty()) return;
+        vectorStore.delete(ids);                                     // DB first
+        for (String id : ids) chunkIdFilter.remove(id);              // then the filter
+        log.info("Deleted {} chunks of removed file {}", ids.size(), filename);
+    }
+
+    private void enforceCap(String repoFullName) {
+        synchronized (repoLocks.computeIfAbsent(repoFullName, k -> new Object())) {
+            Long count = jdbcTemplate.queryForObject(
+                    "SELECT count(*) FROM vector_store WHERE metadata->>'repo' = ?", Long.class, repoFullName);
+            if (count == null || count <= maxChunksPerRepo) return;
+
+            int target = (int) (maxChunksPerRepo * 0.9);
+            int toEvict = (int) (count - target);
+            List<String> ids = jdbcTemplate.queryForList(
+                    "SELECT id::text FROM vector_store WHERE metadata->>'repo' = ? "
+                            + "ORDER BY (metadata->>'indexedAt')::bigint ASC NULLS FIRST LIMIT ?",
+                    String.class, repoFullName, toEvict);
+            if (ids.isEmpty()) return;
+
+            vectorStore.delete(ids);                                  // DB first
+            for (String id : ids) chunkIdFilter.remove(id);           // then the filter
+            log.warn("Repo {} over cap ({} > {}): evicted {} oldest chunks",
+                    repoFullName, count, maxChunksPerRepo, ids.size());
+        }
+    }
+
 }

@@ -45,6 +45,9 @@ public class CodeChunkingService {
         String id = UUID.nameUUIDFromBytes(
                 (repoFullName + "\n" + filename + "\n" + text).getBytes(StandardCharsets.UTF_8)
         ).toString();
-        return new Document(id, text, Map.of("filename", filename, "repo", repoFullName));
+        return new Document(id, text, Map.of(
+                "filename", filename,
+                "repo", repoFullName,
+                "indexedAt", System.currentTimeMillis()));
     }
 }
