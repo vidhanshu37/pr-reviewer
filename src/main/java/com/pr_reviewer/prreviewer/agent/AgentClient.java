@@ -27,18 +27,20 @@ public class AgentClient {
     public AgentReviewResponse review(ReviewJob job, String jobToken) {
         AgentReviewRequest request = new AgentReviewRequest(
                 job.jobId(), job.repoFullName(), job.prNumber(), jobToken);
+        String requestId = String.valueOf(job.jobId());
 
         return circuitBreakerFactory.create("agentReview").run(
-                () -> call(request),
+                () -> call(request, requestId),
                 throwable -> {
                     log.warn("Agent call failed jobId={} cause={}", job.jobId(), throwable.getClass().getSimpleName());
                     return AgentReviewResponse.failed(job.jobId(), "agent_unavailable: " + throwable.getClass().getSimpleName());
                 });
     }
 
-    private AgentReviewResponse call(AgentReviewRequest request) {
+    private AgentReviewResponse call(AgentReviewRequest request, String requestId) {
         return webClient.post()
                 .uri("/review")
+                .header("X-Request-Id", requestId)
                 .bodyValue(request)
                 .retrieve()
                 .bodyToMono(AgentReviewResponse.class)
