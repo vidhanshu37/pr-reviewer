@@ -63,8 +63,12 @@ public class CodebaseIndexingService {
         }
 
         // add first, delete second: a crash in between leaves extra chunks, never a missing file
+        long embedMs = 0;
         if (!toAdd.isEmpty()) {
+            long t0 = System.nanoTime();
             vectorStore.add(toAdd);                                   // embeds, then writes to the DB
+            embedMs = (System.nanoTime() - t0) / 1_000_000;
+            log.info("Indexed {} new chunks for {}/{} in {} ms", toAdd.size(), repoFullName, filename, embedMs);
             for (Document d : toAdd) chunkIdFilter.add(d.getId());    // filter only AFTER the DB write
         }
         if (!stale.isEmpty()) {

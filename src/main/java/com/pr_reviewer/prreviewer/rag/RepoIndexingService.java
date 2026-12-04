@@ -5,7 +5,6 @@ import com.pr_reviewer.prreviewer.github.GitHubClientService;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.ai.document.Document;
-import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.scheduling.annotation.Async;
 import org.springframework.stereotype.Service;
 
@@ -31,7 +30,6 @@ public class RepoIndexingService {
         }
     }
 
-
     @Async("reviewTaskExecutor")
     public void deleteFileAsync(String repoFullName, String filename) {
         try {
@@ -40,5 +38,4 @@ public class RepoIndexingService {
             log.warn("Deleting chunks failed for {} in {}: {}", filename, repoFullName, e.toString());
         }
     }
-
 }
