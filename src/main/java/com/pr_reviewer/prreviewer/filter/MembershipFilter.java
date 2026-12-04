@@ -1,6 +1,6 @@
 package com.pr_reviewer.prreviewer.filter;
 
-public interface  MembershipFilter {
+public interface MembershipFilter {
     boolean add(String key);
 
     boolean mightContain(String key);

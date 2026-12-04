@@ -30,4 +30,12 @@ public class RepoIndexingService {
         }
     }
 
+    @Async("reviewTaskExecutor")
+    public void deleteFileAsync(String repoFullName, String filename) {
+        try {
+            codebaseIndexingService.deleteFile(repoFullName, filename);
+        } catch (Exception e) {
+            log.warn("Deleting chunks failed for {} in {}: {}", filename, repoFullName, e.toString());
+        }
+    }
 }

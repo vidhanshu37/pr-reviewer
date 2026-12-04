@@ -69,8 +69,11 @@ public class ReviewOrchestratorService {
             // Indexing always runs, whichever reviewer posts the comment (keeps the RAG index fresh).
             for (FileDiff file : relevantFiles) {
                 if ("removed".equals(file.getStatus())) {
-                    log.info("Skipping content fetch for deleted file: {}", file.getFilename());
+                    repoIndexingService.deleteFileAsync(repoFullName, file.getFilename());
                     continue;
+                }
+                if ("renamed".equals(file.getStatus()) && file.getPreviousFilename() != null) {
+                    repoIndexingService.deleteFileAsync(repoFullName, file.getPreviousFilename());
                 }
                 repoIndexingService.indexFileAsync(owner, repo, repoFullName, headSha, installationId, file);
             }
