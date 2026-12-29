@@ -31,7 +31,7 @@ GitHub → Settings → Developer settings → GitHub Apps → New GitHub App.
 | Repository permissions | Pull requests: **Read & write**, Contents: **Read** (Metadata is read-only by default) |
 | Subscribe to events | **Pull request** |
 
-Posting a PR comment needs Issues or Pull requests write access (GitHub docs). The Contents permission is my assumption for reading files; if file reads fail, check it first.
+`Pull requests: Read & write` is needed to post the review comment. `Contents: Read` is needed to read file content for indexing and the critic. If file reads fail, check Contents first.
 
 Then:
 1. Note the **App ID** (`GITHUB_APP_ID`).
@@ -92,7 +92,15 @@ Content type: `application/json`. The ngrok inspector at `http://127.0.0.1:4040`
 | `AGENT_ENABLED` | `true` (default) uses the agent; `false` uses only the old pipeline |
 | `AGENT_BASE_URL` | agent URL; compose sets `http://agent:8000` |
 
-Variables with no default must be set, or the app will not start (inferred from the Spring placeholders, it matched my run).
+Variables without a default are required: the app does not start if one is missing.
+
+Optional (passed to the agent by compose):
+
+| Variable | Purpose |
+|---|---|
+| `LANGSMITH_TRACING`, `LANGSMITH_API_KEY`, `LANGSMITH_PROJECT` | trace every node and LLM call in LangSmith |
+| `LLM_CACHE` | `1` (default) caches LLM answers on disk; set `0` when measuring time or tokens |
+| `AGENT_PARALLEL` | `1` runs the specialists concurrently |
 
 **`pr-reviewer-agent/.env`**:
 
@@ -123,7 +131,7 @@ docker compose logs -f app agent | grep -v "GET /health"
 
 Expected in the logs: `Started PrReviewerApplication`, `Registered tools: 4`, and the agent's `Uvicorn running on http://0.0.0.0:8000`.
 
-Then open or update a pull request in an installed repository. In the logs you should see `Received pull_request event`, and after a while `Agent review posted ... status=done`; the comment appears on the PR. Typical review time on a medium PR is one to a few minutes (NVIDIA hosted model).
+Then open or update a pull request in an installed repository. In the logs you should see `Received pull_request event`, and after a while `Agent review posted ... status=done`; the comment appears on the PR. Typical review time is under a minute for a small PR and a few minutes for a large one (NVIDIA hosted model).
 
 To resend a webhook without a new commit: ngrok inspector → Replay, or GitHub App → Advanced → Recent deliveries → Redeliver.
 
@@ -136,14 +144,6 @@ Stop everything: `docker compose down` (data stays in the named volumes; add `-v
 | `env file .../.env not found`, `DB_PASSWORD is not set` | create `pr-reviewer/.env` (step 5) |
 | `Bind for 0.0.0.0:5433 failed: port is already allocated` | another Postgres uses host port 5433. Stop it (`docker stop <name>`), or change the host port in `docker-compose.yml` (the containers talk over the internal network, so only your host access changes) |
 | `IOException: Is a directory` in `GitHubAppAuthService` | `secrets/github-app.pem` did not exist at start, so Docker created a folder. `docker compose down`, `rmdir secrets/github-app.pem`, add the real key file, start again |
-| `Failed to generate GitHub App JWT` with a parse error (likely) | key is not PKCS#8; convert it (step 3) |
+| `Failed to generate GitHub App JWT` with a parse error | the key is not PKCS#8; convert it (step 3) |
 | ngrok shows no request | webhook URL not saved, or ngrok restarted with a new URL |
-| webhook returns 401/403 (likely) | `GITHUB_WEBHOOK_SECRET` differs from the secret in the GitHub App |
-| `200` but no review | only `opened` and `synchronize` events are handled; check the app is installed on that repo |
-| Review comment is the old-style single summary | agent disabled or unreachable; check `AGENT_ENABLED` and `docker compose logs agent` |
-| Agent returns `partial` | a specialist failed (quota or bad reply); the comment says which one |
-
-## Notes
-
-- The MCP dev-token printer is for local debugging only; keep it disabled outside development.
-- Do not commit `.env`, `secrets/` or any `.pem`. If a key was ever pasted into a chat or commit, rotate it.
+| webhook returns `401 Invalid signature` | `GITHUB_WEBHOOK_SECRET` differs from the secret in the GitHub App |

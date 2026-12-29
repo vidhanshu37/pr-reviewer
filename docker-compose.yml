@@ -62,6 +62,11 @@ services:
     env_file: ../pr-reviewer-agent/.env  # NVIDIA_API_KEY, LLM_PROVIDER, AGENT_PARALLEL ...
     environment:
       MCP_URL: http://app:8081/mcp
+      LANGSMITH_TRACING: ${LANGSMITH_TRACING:-false}
+      LANGSMITH_API_KEY: ${LANGSMITH_API_KEY:-}
+      LANGSMITH_PROJECT: ${LANGSMITH_PROJECT:-pr-reviewer-agent}
+      LANGSMITH_ENDPOINT: ${LANGSMITH_ENDPOINT:-https://api.smith.langchain.com}
+      LLM_CACHE: ${LLM_CACHE:-1}
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health')"]
       interval: 10s

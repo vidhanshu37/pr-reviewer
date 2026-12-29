@@ -1,93 +1,103 @@
 # PR Reviewer
 
-A GitHub App that reviews pull requests automatically. A multi-agent service (`pr-reviewer-agent`) reviews the diff with specialist LLM agents and a critic that verifies each finding against the real source. This Spring Boot app handles everything around it: webhooks, GitHub App authentication, code indexing for RAG, and a read-only MCP server the agents use to read the repository.
+A GitHub App that reviews pull requests automatically. Specialist LLM agents (security, bugs, conventions) review the diff, a critic agent verifies each finding against the real source, and the result is posted as a PR comment.
 
-## How it works
+![PR comment demo](docs/assets/pr-comment-demo.png)
+
+## Architecture
 
 ```mermaid
 flowchart LR
-    GH["GitHub"] -- "pull_request webhook" --> APP
-    subgraph APP["pr-reviewer (Spring Boot)"]
-        W["webhook + GitHub App auth"]
-        IDX["index changed files"]
+    GH["GitHub"] -- "pull_request webhook" --> W
+    subgraph SB["pr-reviewer (Spring Boot, Java 21)"]
+        W["Webhook + signature check"]
+        O["Review orchestrator<br/>job JWT, timeout, circuit breaker"]
+        IDX["RAG indexer (async)"]
         MCP["MCP server /mcp<br/>read-only tools"]
+        FB["Fallback: single-LLM review"]
+        W --> O
+        W -. async .-> IDX
+        O -. agent fails .-> FB
     end
-    APP -- "POST /review + job JWT" --> AG["pr-reviewer-agent<br/>FastAPI + LangGraph"]
+    O -- "POST /review + job JWT" --> AG
+    subgraph PY["pr-reviewer-agent (Python)"]
+        AG["FastAPI + LangGraph<br/>fetch, triage, specialists, merge, critic"]
+    end
     AG -- "MCP tool calls + JWT" --> MCP
-    AG --> LLM["NVIDIA / Groq"]
-    APP -- "PR comment" --> GH
-    APP --- PG[("Postgres + pgvector")]
-    APP --- RD[("Redis")]
+    AG --> LLM["LLM: NVIDIA Nemotron / Groq"]
+    MCP --> GH
+    IDX --> PG[("Postgres + pgvector")]
+    MCP --> PG
+    O --- RD[("Redis")]
+    O -- "PR comment" --> GH
 ```
 
-1. GitHub sends a `pull_request` event (`opened` or `synchronize`) to `POST /webhook/github`.
-2. The app fetches the changed files, skips what it should not review, and indexes the files into pgvector (embeddings).
-3. It mints a short-lived JWT for this one review and calls the agent service.
-4. The agent reads the PR only through the MCP tools, reviews it, and returns structured findings and per-node stats.
-5. The app formats the result (summary table, sections, confidence tiers) and posts it as a PR comment.
+**Spring Boot owns the system:** webhook, GitHub App auth, RAG index, the MCP server, resilience, posting comments.
+**Python owns the reasoning:** LangGraph workflow, prompts, validation, LLM client.
+The agent never holds GitHub credentials. It reads the repo only through read-only MCP tools, using a 15-minute JWT scoped to one PR.
 
-If the agent is disabled or fails, the app falls back to the original single-LLM pipeline (Groq), so a PR still gets a review.
+## How a review runs
+
+1. GitHub sends `pull_request` (`opened` / `synchronize`) to `POST /webhook/github`. Signature is verified, `200 Accepted` returns immediately.
+2. In the background, changed files are chunked, embedded and indexed into pgvector.
+3. Spring mints a job JWT and calls the agent: `POST /review`.
+4. The agent runs a LangGraph: **fetch → triage → security / bugs / conventions → merge → critic**.
+5. Findings come back as structured JSON with a status (`done`, `partial`, `failed`) and per-node stats.
+6. Spring formats the result and posts it as a PR comment. If the agent fails, a single-LLM pipeline posts instead.
+
+Details: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)
+
+## Results (baseline-v1)
+
+Measured on 19 real pull requests, 59 findings, each labelled by hand as real / nitpick / false alarm. Critic and repo search were **off** in this run.
+
+| Metric | Value |
+|---|---|
+| Precision, strict (real) | 49% |
+| Precision, loose (real + nitpick) | 80% |
+| False alarms | 20% (12 of 59) |
+| Findings on lines the model never saw | 3.2% (2 of 63) |
+| Avg time / tokens per PR | ~48 s / ~7.2K |
+
+Method and limits: [docs/EVALUATION.md](docs/EVALUATION.md)
 
 ## Security model
 
-- The agent never holds GitHub credentials. It reads the repository only through the MCP server.
-- Each review gets its own HS256 JWT, valid for 15 minutes, scoped to one repository, one PR and one commit (claims: `repo`, `pr`, `installation`, `sha`, `scope=mcp:read`).
-- All MCP tools are read-only.
-- Webhook requests are verified with the shared webhook secret (`X-Hub-Signature-256`).
-- Secrets live in `.env` and `secrets/`, both outside git and outside the Docker images.
+- Webhooks verified with `X-Hub-Signature-256`.
+- One HS256 JWT per review, 15 minutes, claims `repo`, `pr`, `installation`, `sha`, `scope=mcp:read`.
+- All MCP tools are read-only. Only Spring posts comments.
+- Secrets live in `.env` and `secrets/`, outside git.
 
-## MCP tools
+## Tech stack
 
-Four read-only tools, for example `get_pr_diff`, `get_file_content` and `search_codebase` (semantic search over the indexed repository).
+Java 21, Spring Boot 3.3, Spring AI (MCP server, pgvector), PostgreSQL + pgvector, Redis, Resilience4j, Docker Compose.
+Agent: Python, FastAPI, LangGraph, LangChain, LangSmith (tracing), uv.
 
 ## Quick start
-
-Full guide, including the GitHub App, the `.pem` key and ngrok: **[docs/SETUP.md](docs/SETUP.md)**.
 
 ```bash
 git clone https://github.com/vidhanshu37/pr-reviewer
 git clone https://github.com/vidhanshu37/pr-reviewer-agent   # next to pr-reviewer
 cd pr-reviewer
-# create .env (see docs/SETUP.md), add secrets/github-app.pem, then:
+# create .env, add secrets/github-app.pem (see docs/SETUP.md)
 docker compose up --build
 ```
 
-## Configuration
+## Docs
 
-All settings come from environment variables (`.env`); the full table is in [docs/SETUP.md](docs/SETUP.md#5-configure). `agent.enabled` (`AGENT_ENABLED`) switches the agent pipeline on or off.
-
-## Resilience
-
-- Agent calls have a timeout (420 s) and a circuit-breaker/time-limiter guard; on failure the review falls back to the single-LLM pipeline.
-- Indexing runs on every PR, independent of the agent.
-- A `partial` agent result (a specialist failed) is posted as partial and never reported as a clean review.
-
-## Tech stack
-
-Java 21, Spring Boot 3.3, Spring AI (MCP server, pgvector store), PostgreSQL + pgvector, Redis, Resilience4j, Docker Compose. The agent service: Python, FastAPI, LangGraph, LangChain, uv.
-
-## Repository layout
-
-```
-src/main/java/com/pr_reviewer/prreviewer/
-  webhook/   webhook controller
-  github/    GitHub App auth, API client
-  review/    orchestration, review persistence
-  agent/     agent client, comment formatter
-  mcp/       MCP tools, job-token security
-docs/SETUP.md   full setup guide
-Dockerfile  docker-compose.yml
-```
+| | |
+|---|---|
+| [ARCHITECTURE](docs/ARCHITECTURE.md) | End-to-end flow, LangGraph, MCP, events, failure handling |
+| [DESIGN_DECISIONS](docs/DESIGN_DECISIONS.md) | Why each choice was made |
+| [EVALUATION](docs/EVALUATION.md) | Numbers, method, limits |
+| [SETUP](docs/SETUP.md) | GitHub App, keys, ngrok |
 
 ## Status and limitations
 
-- Verified end to end on real pull requests (webhook → agent → PR comment) running in Docker on a laptop. Precision and recall have not been measured yet; an evaluation on real PRs is the next step.
-- The manual review endpoint still uses the single-LLM pipeline only.
-- Models make confident but wrong claims; the critic reduces these but does not remove them.
-- Free-tier LLM providers have rate limits and their own terms, and the reviewed code is sent to the chosen provider.
-- Local development setup (ngrok); no production deployment guide yet.
+- Runs end to end on real PRs in Docker on a laptop. Not deployed yet.
+- Evaluation is a baseline: my own PRs, one labeller, one run. Recall and the critic's effect are not measured yet.
+- Prompt-injection defense is structural only (read-only tools, scoped token); not tested.
+- The agent call is synchronous; no job queue yet.
+- Free-tier LLM providers have rate limits, and reviewed code is sent to the chosen provider.
 
-## Related
-
-- Agent service: [pr-reviewer-agent](https://github.com/vidhanshu37/pr-reviewer-agent)
-- Dashboard: separate repo, in progress.
+Agent service: [pr-reviewer-agent](https://github.com/vidhanshu37/pr-reviewer-agent) · Dashboard: separate repo, in progress.
