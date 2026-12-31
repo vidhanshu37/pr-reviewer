@@ -6,31 +6,7 @@ A GitHub App that reviews pull requests automatically. Specialist LLM agents (se
 
 ## Architecture
 
-```mermaid
-flowchart LR
-    GH["GitHub"] -- "pull_request webhook" --> W
-    subgraph SB["pr-reviewer (Spring Boot, Java 21)"]
-        W["Webhook + signature check"]
-        O["Review orchestrator<br/>job JWT, timeout, circuit breaker"]
-        IDX["RAG indexer (async)"]
-        MCP["MCP server /mcp<br/>read-only tools"]
-        FB["Fallback: single-LLM review"]
-        W --> O
-        W -. async .-> IDX
-        O -. agent fails .-> FB
-    end
-    O -- "POST /review + job JWT" --> AG
-    subgraph PY["pr-reviewer-agent (Python)"]
-        AG["FastAPI + LangGraph<br/>fetch, triage, specialists, merge, critic"]
-    end
-    AG -- "MCP tool calls + JWT" --> MCP
-    AG --> LLM["LLM: NVIDIA Nemotron / Groq"]
-    MCP --> GH
-    IDX --> PG[("Postgres + pgvector")]
-    MCP --> PG
-    O --- RD[("Redis")]
-    O -- "PR comment" --> GH
-```
+![End-to-end architecture](docs/assets/end-to-end.png)
 
 **Spring Boot owns the system:** webhook, GitHub App auth, RAG index, the MCP server, resilience, posting comments.
 **Python owns the reasoning:** LangGraph workflow, prompts, validation, LLM client.
